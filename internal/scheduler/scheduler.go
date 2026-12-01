@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
+	"sync"
 	"time"
 
 	db "github.com/Sh-Annn/kairos/db/sqlc"
@@ -17,6 +19,7 @@ type Scheduler struct {
 	queries  db.Querier
 	executor executor.Executor
 	interval time.Duration
+	wg       sync.WaitGroup
 }
 
 func NewScheduler(database db.Querier, executor executor.Executor, interval time.Duration) *Scheduler {
@@ -24,11 +27,12 @@ func NewScheduler(database db.Querier, executor executor.Executor, interval time
 		queries:  database,
 		executor: executor,
 		interval: interval,
+		wg:       sync.WaitGroup{},
 	}
 }
 
 // Main Loop
-func (s *Scheduler) Run(ctx context.Context) error {
+func (s *Scheduler) Run(ctx context.Context, sigChan chan os.Signal) error {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 
@@ -39,6 +43,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			log.Println("close from s.Run")
+			s.wg.Wait()
 			return nil
 		case <-ticker.C:
 			err = s.Check(ctx)
@@ -66,9 +71,17 @@ func (s *Scheduler) Check(ctx context.Context) error {
 	// clean up.
 	log.Println("*************************************************")
 	for _, task := range queryTasks {
-		log.Printf("task_id: %d, next_run_at: %v\n", task.ID, task.NextRunAt)
+		taskRunsParams := db.CreateTaskRunParams{
+			TaskID:  task.ID,
+			Attempt: task.RetryCount + 1,
+			RunMessage: sql.NullString{
+				Valid: false,
+			},
+			BeginTime: time.Now(),
+		}
+		_, _ = s.queries.CreateTaskRun(ctx, taskRunsParams)
 
-		err := s.execTask(ctx, &task)
+		err := s.execTask(ctx, &task, taskRunsParams)
 		if err != nil {
 			log.Println(err)
 		}
@@ -78,39 +91,78 @@ func (s *Scheduler) Check(ctx context.Context) error {
 	return nil
 }
 
+type Result struct {
+	body []byte
+	err  error
+}
+
 // execute each task
-func (s *Scheduler) execTask(ctx context.Context, task *db.Task) error {
-	taskRunsParams := db.CreateTaskRunParams{
-		TaskID:    task.ID,
-		Attempt:   task.RetryCount + 1,
-		RunStatus: "success",
-		RunMessage: sql.NullString{
-			Valid: false,
-		},
-		BeginTime: time.Now(),
-	}
+func (s *Scheduler) execTask(ctx context.Context, task *db.Task, taskRunsParams db.CreateTaskRunParams) error {
+	log.Printf("task_id: %d, next_run_at: %v\n", task.ID, task.NextRunAt)
 
 	// Call HTTP
 	execCtx, execCannel := context.WithTimeout(ctx, time.Duration(task.TimeoutSeconds)*time.Second)
-	body, execErr := s.executor.Exec(execCtx, task.HandlerConfig)
-	execCannel()
+	defer execCannel()
 
-	if execErr != nil {
-		taskRunsParams.RunStatus = "fail"
+	resultChan := make(chan Result, 1)
+	go func() {
+		body, execErr := s.executor.Exec(execCtx, task.HandlerConfig)
+		resultChan <- Result{
+			body: body,
+			err:  execErr,
+		}
+	}()
+
+	//body, execErr := s.executor.Exec(execCtx, task.HandlerConfig)
+
+	select {
+	case <-ctx.Done():
+		log.Println("===> execTask: canceled")
+		taskRunsParams.RunStatus = sql.NullString{
+			String: "canceled",
+			Valid:  true,
+		}
 		taskRunsParams.RunMessage = sql.NullString{
-			String: execErr.Error(),
+			String: "canceled",
 			Valid:  true,
 		}
 		taskRunsParams.EndTime = time.Now()
+		_, _ = s.queries.CreateTaskRun(context.Background(), taskRunsParams)
+		return fmt.Errorf("user canceled")
+	case <-time.After(time.Duration(task.TimeoutSeconds) * time.Second):
+		log.Println("===> execTask: timeout")
+		taskRunsParams.RunStatus = sql.NullString{
+			String: "failed",
+			Valid:  true,
+		}
+		taskRunsParams.RunMessage = sql.NullString{
+			String: "timeout",
+			Valid:  true,
+		}
+		taskRunsParams.EndTime = time.Now()
+		_, _ = s.queries.CreateTaskRun(context.Background(), taskRunsParams)
+		return fmt.Errorf("timeout")
+	case result := <-resultChan:
+		if result.err != nil {
+			taskRunsParams.RunStatus = sql.NullString{
+				String: "",
+				Valid:  false,
+			}
+			taskRunsParams.RunMessage = sql.NullString{
+				String: result.err.Error(),
+				Valid:  true,
+			}
+			taskRunsParams.EndTime = time.Now()
 
-		_, _ = s.queries.CreateTaskRun(ctx, taskRunsParams)
-		return s.HandleFailure(ctx, task, execErr)
+			_, _ = s.queries.CreateTaskRun(context.Background(), taskRunsParams)
+			return s.HandleFailure(ctx, task, result.err)
+		}
+
+		log.Println(string(result.body))
+		taskRunsParams.EndTime = time.Now()
+		_, _ = s.queries.CreateTaskRun(context.Background(), taskRunsParams)
+		return s.HandleSuccess(ctx, task)
 	}
-
-	log.Println(string(body))
-	taskRunsParams.EndTime = time.Now()
-	_, _ = s.queries.CreateTaskRun(ctx, taskRunsParams)
-	return s.HandleSuccess(ctx, task)
 }
 
 func CreateNewTask(ctx context.Context, queries db.Querier) {
@@ -119,8 +171,8 @@ func CreateNewTask(ctx context.Context, queries db.Querier) {
 	defer Cannel()
 
 	handlerConfig := domain.HandlerConfig{
-		URL:    domain.RandomString(12),
-		Method: domain.RandomMethod(),
+		URL:    "https://httpbin.org/get",
+		Method: "GET",
 	}
 	data, err := json.Marshal(handlerConfig)
 	if err != nil {

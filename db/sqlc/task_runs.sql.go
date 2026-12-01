@@ -23,7 +23,7 @@ INSERT INTO task_runs (
 type CreateTaskRunParams struct {
 	TaskID     int64          `json:"task_id"`
 	Attempt    int32          `json:"attempt"`
-	RunStatus  string         `json:"run_status"`
+	RunStatus  sql.NullString `json:"run_status"`
 	RunMessage sql.NullString `json:"run_message"`
 	BeginTime  time.Time      `json:"begin_time"`
 	EndTime    time.Time      `json:"end_time"`
