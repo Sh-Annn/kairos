@@ -79,9 +79,9 @@ func (s *Scheduler) Check(ctx context.Context) error {
 			},
 			BeginTime: time.Now(),
 		}
-		_, _ = s.queries.CreateTaskRun(ctx, taskRunsParams)
+		taskRun, _ := s.queries.CreateTaskRun(ctx, taskRunsParams)
 
-		err := s.execTask(ctx, &task, taskRunsParams)
+		err := s.execTask(ctx, &task, taskRun.ID)
 		if err != nil {
 			log.Println(err)
 		}
@@ -97,7 +97,7 @@ type Result struct {
 }
 
 // execute each task
-func (s *Scheduler) execTask(ctx context.Context, task *db.Task, taskRunsParams db.CreateTaskRunParams) error {
+func (s *Scheduler) execTask(ctx context.Context, task *db.Task, taskRunID int64) error {
 	log.Printf("task_id: %d, next_run_at: %v\n", task.ID, task.NextRunAt)
 
 	// Call HTTP
@@ -118,49 +118,98 @@ func (s *Scheduler) execTask(ctx context.Context, task *db.Task, taskRunsParams 
 	select {
 	case <-ctx.Done():
 		log.Println("===> execTask: canceled")
-		taskRunsParams.RunStatus = sql.NullString{
-			String: "canceled",
-			Valid:  true,
-		}
-		taskRunsParams.RunMessage = sql.NullString{
-			String: "canceled",
-			Valid:  true,
-		}
-		taskRunsParams.EndTime = time.Now()
-		_, _ = s.queries.CreateTaskRun(context.Background(), taskRunsParams)
+
+		_, _ = s.queries.UpdateTaskRun(context.Background(), db.UpdateTaskRunParams{
+			ID: taskRunID,
+			RunStatus: sql.NullString{
+				String: "canceled",
+				Valid:  true,
+			},
+			RunMessage: sql.NullString{
+				String: "canceled",
+				Valid:  true,
+			},
+			EndTime: sql.NullTime{
+				Time:  time.Now(),
+				Valid: true,
+			},
+		})
+		_, _ = s.queries.UpdateTask(context.Background(), db.UpdateTaskParams{
+			ID: task.ID,
+			RetryCount: sql.NullInt32{
+				Int32: task.RetryCount + 1,
+				Valid: true,
+			},
+		})
 		return fmt.Errorf("user canceled")
 	case <-time.After(time.Duration(task.TimeoutSeconds) * time.Second):
 		log.Println("===> execTask: timeout")
-		taskRunsParams.RunStatus = sql.NullString{
-			String: "failed",
-			Valid:  true,
-		}
-		taskRunsParams.RunMessage = sql.NullString{
-			String: "timeout",
-			Valid:  true,
-		}
-		taskRunsParams.EndTime = time.Now()
-		_, _ = s.queries.CreateTaskRun(context.Background(), taskRunsParams)
+		_, _ = s.queries.UpdateTaskRun(context.Background(), db.UpdateTaskRunParams{
+			ID: taskRunID,
+			RunStatus: sql.NullString{
+				String: "failed",
+				Valid:  true,
+			},
+			RunMessage: sql.NullString{
+				String: "timeout",
+				Valid:  true,
+			},
+			EndTime: sql.NullTime{
+				Time:  time.Now(),
+				Valid: true,
+			},
+		})
+		_, _ = s.queries.UpdateTask(context.Background(), db.UpdateTaskParams{
+			ID: task.ID,
+			RetryCount: sql.NullInt32{
+				Int32: task.RetryCount + 1,
+				Valid: true,
+			},
+		})
 		return fmt.Errorf("timeout")
 	case result := <-resultChan:
 		if result.err != nil {
-			taskRunsParams.RunStatus = sql.NullString{
-				String: "",
-				Valid:  false,
-			}
-			taskRunsParams.RunMessage = sql.NullString{
-				String: result.err.Error(),
-				Valid:  true,
-			}
-			taskRunsParams.EndTime = time.Now()
+			_, _ = s.queries.UpdateTaskRun(context.Background(), db.UpdateTaskRunParams{
+				ID: taskRunID,
+				RunStatus: sql.NullString{
+					String: "failed",
+					Valid:  true,
+				},
+				RunMessage: sql.NullString{
+					String: result.err.Error(),
+					Valid:  true,
+				},
+				EndTime: sql.NullTime{
+					Time:  time.Now(),
+					Valid: true,
+				},
+			})
+			_, _ = s.queries.UpdateTask(context.Background(), db.UpdateTaskParams{
+				ID: task.ID,
+				RetryCount: sql.NullInt32{
+					Int32: task.RetryCount + 1,
+					Valid: true,
+				},
+			})
 
-			_, _ = s.queries.CreateTaskRun(context.Background(), taskRunsParams)
 			return s.HandleFailure(ctx, task, result.err)
 		}
-
+		_, _ = s.queries.UpdateTaskRun(context.Background(), db.UpdateTaskRunParams{
+			ID: taskRunID,
+			RunStatus: sql.NullString{
+				String: "success",
+				Valid:  true,
+			},
+			RunMessage: sql.NullString{
+				String: "",
+				Valid:  true,
+			},
+			EndTime: sql.NullTime{
+				Time:  time.Now(),
+				Valid: true,
+			},
+		})
 		log.Println(string(result.body))
-		taskRunsParams.EndTime = time.Now()
-		_, _ = s.queries.CreateTaskRun(context.Background(), taskRunsParams)
 		return s.HandleSuccess(ctx, task)
 	}
 }

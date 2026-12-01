@@ -18,6 +18,7 @@ type Querier interface {
 	CreateTaskRun(ctx context.Context, arg CreateTaskRunParams) (TaskRun, error)
 	ListDueTasks(ctx context.Context, limit int32) ([]Task, error)
 	UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, error)
+	UpdateTaskRun(ctx context.Context, arg UpdateTaskRunParams) (TaskRun, error)
 }
 
 var _ Querier = (*Queries)(nil)

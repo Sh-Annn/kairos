@@ -59,3 +59,41 @@ func (q *Queries) CreateTaskRun(ctx context.Context, arg CreateTaskRunParams) (T
 	)
 	return i, err
 }
+
+const updateTaskRun = `-- name: UpdateTaskRun :one
+UPDATE task_runs
+SET
+    run_status = COALESCE($1, run_status),
+    run_message = COALESCE($2, run_message),
+    end_time = COALESCE($3, (now()))
+WHERE
+    id = $4
+RETURNING id, task_id, attempt, run_status, run_message, begin_time, end_time
+`
+
+type UpdateTaskRunParams struct {
+	RunStatus  sql.NullString `json:"run_status"`
+	RunMessage sql.NullString `json:"run_message"`
+	EndTime    sql.NullTime   `json:"end_time"`
+	ID         int64          `json:"id"`
+}
+
+func (q *Queries) UpdateTaskRun(ctx context.Context, arg UpdateTaskRunParams) (TaskRun, error) {
+	row := q.db.QueryRowContext(ctx, updateTaskRun,
+		arg.RunStatus,
+		arg.RunMessage,
+		arg.EndTime,
+		arg.ID,
+	)
+	var i TaskRun
+	err := row.Scan(
+		&i.ID,
+		&i.TaskID,
+		&i.Attempt,
+		&i.RunStatus,
+		&i.RunMessage,
+		&i.BeginTime,
+		&i.EndTime,
+	)
+	return i, err
+}
