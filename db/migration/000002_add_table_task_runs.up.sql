@@ -12,10 +12,10 @@ CREATE TABLE task_runs (
        attempt INT NOT NULL DEFAULT 1,
        -- 暂时不实现
        --run_type TEXT NOT NULL DEFAULT 'begin' CHECK (run_type IN ('begin', 'retry')),
-       run_status TEXT CHECK (run_status IN ('success', 'fail', 'killed', 'canceled')),
+       run_status TEXT CHECK (run_status IN ('success', 'fail', 'killed', 'canceled', 'running')),
        run_message TEXT DEFAULT NULL,
        begin_time TIMESTAMPTZ NOT NULL DEFAULT (now()),
-       end_time TIMESTAMPTZ NOT NULL,
+       end_time TIMESTAMPTZ,
        CONSTRAINT runs_and_id
                   FOREIGN KEY (task_id)
                   REFERENCES tasks(id)

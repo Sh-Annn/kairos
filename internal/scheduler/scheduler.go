@@ -43,7 +43,7 @@ func (s *Scheduler) Run(ctx context.Context, sigChan chan os.Signal) error {
 		select {
 		case <-ctx.Done():
 			log.Println("close from s.Run")
-			s.wg.Wait()
+			// s.wg.Wait()
 			return nil
 		case <-ticker.C:
 			err = s.Check(ctx)
@@ -74,6 +74,10 @@ func (s *Scheduler) Check(ctx context.Context) error {
 		taskRunsParams := db.CreateTaskRunParams{
 			TaskID:  task.ID,
 			Attempt: task.RetryCount + 1,
+			RunStatus: sql.NullString{
+				String: "running",
+				Valid:  true,
+			},
 			RunMessage: sql.NullString{
 				Valid: false,
 			},
@@ -85,7 +89,6 @@ func (s *Scheduler) Check(ctx context.Context) error {
 		if err != nil {
 			log.Println(err)
 		}
-
 	}
 	log.Println("*************************************************")
 	return nil
