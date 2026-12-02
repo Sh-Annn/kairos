@@ -119,96 +119,26 @@ func (s *Scheduler) execTask(ctx context.Context, task *db.Task, taskRunID int64
 	case <-ctx.Done():
 		log.Println("===> execTask: canceled")
 
-		_, _ = s.queries.UpdateTaskRun(context.Background(), db.UpdateTaskRunParams{
-			ID: taskRunID,
-			RunStatus: sql.NullString{
-				String: "canceled",
-				Valid:  true,
-			},
-			RunMessage: sql.NullString{
-				String: "canceled",
-				Valid:  true,
-			},
-			EndTime: sql.NullTime{
-				Time:  time.Now(),
-				Valid: true,
-			},
-		})
-		_, _ = s.queries.UpdateTask(context.Background(), db.UpdateTaskParams{
-			ID: task.ID,
-			RetryCount: sql.NullInt32{
-				Int32: task.RetryCount + 1,
-				Valid: true,
-			},
-		})
+		s.updateTaskRun(taskRunID, "canceled", "user canceled")
+		s.IncrementRetryCount(task.ID, task.RetryCount)
+
 		return fmt.Errorf("user canceled")
 	case <-time.After(time.Duration(task.TimeoutSeconds) * time.Second):
 		log.Println("===> execTask: timeout")
-		_, _ = s.queries.UpdateTaskRun(context.Background(), db.UpdateTaskRunParams{
-			ID: taskRunID,
-			RunStatus: sql.NullString{
-				String: "failed",
-				Valid:  true,
-			},
-			RunMessage: sql.NullString{
-				String: "timeout",
-				Valid:  true,
-			},
-			EndTime: sql.NullTime{
-				Time:  time.Now(),
-				Valid: true,
-			},
-		})
-		_, _ = s.queries.UpdateTask(context.Background(), db.UpdateTaskParams{
-			ID: task.ID,
-			RetryCount: sql.NullInt32{
-				Int32: task.RetryCount + 1,
-				Valid: true,
-			},
-		})
+
+		s.updateTaskRun(taskRunID, "failed", "timeout")
+		s.IncrementRetryCount(task.ID, task.RetryCount)
+
 		return fmt.Errorf("timeout")
 	case result := <-resultChan:
 		if result.err != nil {
-			_, _ = s.queries.UpdateTaskRun(context.Background(), db.UpdateTaskRunParams{
-				ID: taskRunID,
-				RunStatus: sql.NullString{
-					String: "failed",
-					Valid:  true,
-				},
-				RunMessage: sql.NullString{
-					String: result.err.Error(),
-					Valid:  true,
-				},
-				EndTime: sql.NullTime{
-					Time:  time.Now(),
-					Valid: true,
-				},
-			})
-			_, _ = s.queries.UpdateTask(context.Background(), db.UpdateTaskParams{
-				ID: task.ID,
-				RetryCount: sql.NullInt32{
-					Int32: task.RetryCount + 1,
-					Valid: true,
-				},
-			})
+			s.updateTaskRun(taskRunID, "failed", result.err.Error())
+			s.IncrementRetryCount(task.ID, task.RetryCount)
 
 			return s.HandleFailure(ctx, task, result.err)
 		}
-		_, _ = s.queries.UpdateTaskRun(context.Background(), db.UpdateTaskRunParams{
-			ID: taskRunID,
-			RunStatus: sql.NullString{
-				String: "success",
-				Valid:  true,
-			},
-			RunMessage: sql.NullString{
-				String: "",
-				Valid:  true,
-			},
-			EndTime: sql.NullTime{
-				Time:  time.Now(),
-				Valid: true,
-			},
-		})
+
+		s.updateTaskRun(taskRunID, "success", "")
 		log.Println(string(result.body))
 		return s.HandleSuccess(ctx, task)
 	}
@@ -249,8 +179,44 @@ func CreateNewTask(ctx context.Context, queries db.Querier) {
 	log.Printf("task: %+v\n", task)
 }
 
+// ===============> task_run functions
 func (s *Scheduler) CreateTaskRun(ctx context.Context, params db.CreateTaskRunParams) error {
 	_, err := s.queries.CreateTaskRun(ctx, params)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+func (s *Scheduler) updateTaskRun(id int64, runStatus, runMessage string) error {
+	_, err := s.queries.UpdateTaskRun(context.Background(), db.UpdateTaskRunParams{
+		ID: id,
+		RunStatus: sql.NullString{
+			String: runStatus,
+			Valid:  true,
+		},
+		RunMessage: sql.NullString{
+			String: runMessage,
+			Valid:  true,
+		},
+		EndTime: sql.NullTime{
+			Time:  time.Now(),
+			Valid: true,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Scheduler) IncrementRetryCount(id int64, count int32) error {
+	_, err := s.queries.UpdateTask(context.Background(), db.UpdateTaskParams{
+		ID: id,
+		RetryCount: sql.NullInt32{
+			Int32: count + 1,
+			Valid: true,
+		},
+	})
 	if err != nil {
 		return err
 	}
